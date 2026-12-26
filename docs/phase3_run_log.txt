@@ -1,0 +1,519 @@
+/******** QUERY *********/
+SELECT 'orders: duplicate order_id' AS check_name, COUNT(*) AS violations
+FROM (SELECT 1 FROM raw.orders GROUP BY order_id HAVING COUNT(*) > 1) t
+UNION ALL
+SELECT 'customers: duplicate customer_id', COUNT(*)
+FROM (SELECT 1 FROM raw.customers GROUP BY customer_id HAVING COUNT(*) > 1) t
+UNION ALL
+SELECT 'products: duplicate product_id', COUNT(*)
+FROM (SELECT 1 FROM raw.products GROUP BY product_id HAVING COUNT(*) > 1) t
+UNION ALL
+SELECT 'sellers: duplicate seller_id', COUNT(*)
+FROM (SELECT 1 FROM raw.sellers GROUP BY seller_id HAVING COUNT(*) > 1) t
+UNION ALL
+SELECT 'order_items: duplicate (order_id, order_item_id)', COUNT(*)
+FROM (SELECT 1 FROM raw.order_items GROUP BY order_id, order_item_id HAVING COUNT(*) > 1) t
+UNION ALL
+SELECT 'order_payments: duplicate (order_id, payment_sequential)', COUNT(*)
+FROM (SELECT 1 FROM raw.order_payments GROUP BY order_id, payment_sequential HAVING COUNT(*) > 1) t
+UNION ALL
+SELECT 'order_reviews: orders with 2+ reviews (EXPECTED > 0)', COUNT(*)
+FROM (SELECT 1 FROM raw.order_reviews GROUP BY order_id HAVING COUNT(*) > 1) t;
+/************************/
+
+                        check_name                        | violations 
+----------------------------------------------------------+------------
+ sellers: duplicate seller_id                             |          0
+ products: duplicate product_id                           |          0
+ order_payments: duplicate (order_id, payment_sequential) |          0
+ order_items: duplicate (order_id, order_item_id)         |          0
+ order_reviews: orders with 2+ reviews (EXPECTED > 0)     |        547
+ orders: duplicate order_id                               |          0
+ customers: duplicate customer_id                         |          0
+(7 rows)
+
+/******** QUERY *********/
+SELECT 'orders -> customers' AS check_name, COUNT(*) AS orphans
+FROM raw.orders o LEFT JOIN raw.customers c USING (customer_id) WHERE c.customer_id IS NULL
+UNION ALL
+SELECT 'order_items -> orders', COUNT(*)
+FROM raw.order_items i LEFT JOIN raw.orders o USING (order_id) WHERE o.order_id IS NULL
+UNION ALL
+SELECT 'order_items -> products', COUNT(*)
+FROM raw.order_items i LEFT JOIN raw.products p USING (product_id) WHERE p.product_id IS NULL
+UNION ALL
+SELECT 'order_items -> sellers', COUNT(*)
+FROM raw.order_items i LEFT JOIN raw.sellers s USING (seller_id) WHERE s.seller_id IS NULL
+UNION ALL
+SELECT 'order_payments -> orders', COUNT(*)
+FROM raw.order_payments p LEFT JOIN raw.orders o USING (order_id) WHERE o.order_id IS NULL
+UNION ALL
+SELECT 'order_reviews -> orders', COUNT(*)
+FROM raw.order_reviews r LEFT JOIN raw.orders o USING (order_id) WHERE o.order_id IS NULL;
+/************************/
+
+        check_name        | orphans 
+--------------------------+---------
+ order_items -> sellers   |       0
+ order_items -> products  |       0
+ order_payments -> orders |       0
+ orders -> customers      |       0
+ order_reviews -> orders  |       0
+ order_items -> orders    |       0
+(6 rows)
+
+/******** QUERY *********/
+SELECT 'price' AS column_name, MIN(price) AS min_val, MAX(price) AS max_val,
+       ROUND(AVG(price), 2) AS avg_val,
+       COUNT(*) FILTER (WHERE price <= 0)  AS suspicious,   -- price must be > 0
+       COUNT(*) FILTER (WHERE price IS NULL) AS nulls
+FROM raw.order_items
+UNION ALL
+SELECT 'freight_value', MIN(freight_value), MAX(freight_value), ROUND(AVG(freight_value), 2),
+       COUNT(*) FILTER (WHERE freight_value < 0),           -- negative freight is invalid
+       COUNT(*) FILTER (WHERE freight_value IS NULL)
+FROM raw.order_items
+UNION ALL
+SELECT 'payment_value', MIN(payment_value), MAX(payment_value), ROUND(AVG(payment_value), 2),
+       COUNT(*) FILTER (WHERE payment_value < 0),
+       COUNT(*) FILTER (WHERE payment_value IS NULL)
+FROM raw.order_payments
+UNION ALL
+SELECT 'review_score', MIN(review_score), MAX(review_score), ROUND(AVG(review_score), 2),
+       COUNT(*) FILTER (WHERE review_score NOT BETWEEN 1 AND 5),
+       COUNT(*) FILTER (WHERE review_score IS NULL)
+FROM raw.order_reviews
+UNION ALL
+SELECT 'product_weight_g', MIN(product_weight_g), MAX(product_weight_g), ROUND(AVG(product_weight_g), 2),
+       COUNT(*) FILTER (WHERE product_weight_g <= 0),
+       COUNT(*) FILTER (WHERE product_weight_g IS NULL)
+FROM raw.products;
+/************************/
+
+   column_name    | min_val | max_val  | avg_val | suspicious | nulls 
+------------------+---------+----------+---------+------------+-------
+ price            |    0.85 |  6735.00 |  120.65 |          0 |     0
+ freight_value    |    0.00 |   409.68 |   19.99 |          0 |     0
+ payment_value    |    0.00 | 13664.08 |  154.10 |          0 |     0
+ review_score     |       1 |        5 |    4.09 |          0 |     0
+ product_weight_g |       0 |    40425 | 2276.47 |          4 |     2
+(5 rows)
+
+/******** QUERY *********/
+SELECT 'approved before purchase' AS check_name, COUNT(*) AS rows_affected
+FROM raw.orders WHERE order_approved_at < order_purchase_timestamp
+UNION ALL
+SELECT 'carrier pickup before purchase', COUNT(*)
+FROM raw.orders WHERE order_delivered_carrier_date < order_purchase_timestamp
+UNION ALL
+SELECT 'customer delivery before carrier pickup', COUNT(*)
+FROM raw.orders WHERE order_delivered_customer_date < order_delivered_carrier_date
+UNION ALL
+SELECT 'status delivered but no delivery date', COUNT(*)
+FROM raw.orders WHERE order_status = 'delivered' AND order_delivered_customer_date IS NULL
+UNION ALL
+SELECT 'status not delivered but HAS delivery date', COUNT(*)
+FROM raw.orders WHERE order_status <> 'delivered' AND order_delivered_customer_date IS NOT NULL;
+/************************/
+
+                 check_name                 | rows_affected 
+--------------------------------------------+---------------
+ status not delivered but HAS delivery date |             6
+ status delivered but no delivery date      |             8
+ approved before purchase                   |             0
+ customer delivery before carrier pickup    |            23
+ carrier pickup before purchase             |           166
+(5 rows)
+
+/******** QUERY *********/
+SELECT LENGTH(customer_zip_code_prefix) AS zip_length, COUNT(*) AS customers
+FROM raw.customers GROUP BY 1 ORDER BY 1;
+/************************/
+
+ zip_length | customers 
+------------+-----------
+          5 |     99441
+(1 row)
+
+/******** QUERY *********/
+BEGIN;
+/************************/
+
+BEGIN
+/******** QUERY *********/
+DROP SCHEMA IF EXISTS clean CASCADE;
+/************************/
+
+DROP SCHEMA
+/******** QUERY *********/
+CREATE SCHEMA clean;
+/************************/
+
+CREATE SCHEMA
+/******** QUERY *********/
+CREATE TABLE clean.category_translation (
+    product_category_name          TEXT PRIMARY KEY,
+    product_category_name_english  TEXT NOT NULL
+);
+/************************/
+
+CREATE TABLE
+/******** QUERY *********/
+CREATE TABLE clean.customers (
+    customer_id               TEXT PRIMARY KEY,
+    customer_unique_id        TEXT NOT NULL,
+    customer_zip_code_prefix  TEXT,
+    customer_city             TEXT,
+    customer_state            TEXT
+);
+/************************/
+
+CREATE TABLE
+/******** QUERY *********/
+CREATE TABLE clean.sellers (
+    seller_id               TEXT PRIMARY KEY,
+    seller_zip_code_prefix  TEXT,
+    seller_city             TEXT,
+    seller_state            TEXT
+);
+/************************/
+
+CREATE TABLE
+/******** QUERY *********/
+CREATE TABLE clean.products (
+    product_id                    TEXT PRIMARY KEY,
+    product_category_name         TEXT REFERENCES clean.category_translation (product_category_name),
+    product_category_name_english TEXT NOT NULL,
+    product_name_length           INTEGER,   -- source spelling "lenght" corrected
+    product_description_length    INTEGER,
+    product_photos_qty            INTEGER,
+    product_weight_g              INTEGER,
+    product_length_cm             INTEGER,
+    product_height_cm             INTEGER,
+    product_width_cm              INTEGER
+);
+/************************/
+
+CREATE TABLE
+/******** QUERY *********/
+CREATE TABLE clean.geolocation (
+    geolocation_zip_code_prefix  TEXT PRIMARY KEY,
+    geolocation_lat              DOUBLE PRECISION,
+    geolocation_lng              DOUBLE PRECISION,
+    geolocation_city             TEXT,
+    geolocation_state            TEXT
+);
+/************************/
+
+CREATE TABLE
+/******** QUERY *********/
+CREATE TABLE clean.orders (
+    order_id                       TEXT PRIMARY KEY,
+    customer_id                    TEXT NOT NULL REFERENCES clean.customers (customer_id),
+    order_status                   TEXT NOT NULL,
+    order_purchase_timestamp       TIMESTAMP NOT NULL,
+    order_approved_at              TIMESTAMP,
+    order_delivered_carrier_date   TIMESTAMP,
+    order_delivered_customer_date  TIMESTAMP,
+    order_estimated_delivery_date  TIMESTAMP,
+    CONSTRAINT chk_order_status CHECK (order_status IN
+        ('created','approved','invoiced','processing','shipped',
+         'delivered','unavailable','canceled'))
+);
+/************************/
+
+CREATE TABLE
+/******** QUERY *********/
+CREATE TABLE clean.order_items (
+    order_id             TEXT NOT NULL REFERENCES clean.orders (order_id),
+    order_item_id        INTEGER NOT NULL,
+    product_id           TEXT NOT NULL REFERENCES clean.products (product_id),
+    seller_id            TEXT NOT NULL REFERENCES clean.sellers (seller_id),
+    shipping_limit_date  TIMESTAMP,
+    price                NUMERIC(10,2) NOT NULL CHECK (price >= 0),
+    freight_value        NUMERIC(10,2) NOT NULL CHECK (freight_value >= 0),
+    PRIMARY KEY (order_id, order_item_id)
+);
+/************************/
+
+CREATE TABLE
+/******** QUERY *********/
+CREATE TABLE clean.order_payments (
+    order_id              TEXT NOT NULL REFERENCES clean.orders (order_id),
+    payment_sequential    INTEGER NOT NULL,
+    payment_type          TEXT NOT NULL,
+    payment_installments  INTEGER,
+    payment_value         NUMERIC(10,2) NOT NULL CHECK (payment_value >= 0),
+    PRIMARY KEY (order_id, payment_sequential)
+);
+/************************/
+
+CREATE TABLE
+/******** QUERY *********/
+CREATE TABLE clean.order_reviews (
+    order_id                 TEXT PRIMARY KEY REFERENCES clean.orders (order_id),
+    review_id                TEXT NOT NULL,
+    review_score             INTEGER NOT NULL CHECK (review_score BETWEEN 1 AND 5),
+    review_comment_title     TEXT,
+    review_comment_message   TEXT,
+    review_creation_date     TIMESTAMP,
+    review_answer_timestamp  TIMESTAMP
+);
+/************************/
+
+CREATE TABLE
+/******** QUERY *********/
+INSERT INTO clean.category_translation (product_category_name, product_category_name_english)
+SELECT product_category_name, product_category_name_english FROM raw.category_translation;
+/************************/
+
+INSERT 0 71
+/******** QUERY *********/
+INSERT INTO clean.category_translation (product_category_name, product_category_name_english) VALUES
+    ('pc_gamer', 'pc_gamer'),
+    ('portateis_cozinha_e_preparadores_de_alimentos', 'portable_kitchen_and_food_preparers');
+/************************/
+
+INSERT 0 2
+/******** QUERY *********/
+INSERT INTO clean.customers
+SELECT customer_id,
+       customer_unique_id,
+       LPAD(customer_zip_code_prefix, 5, '0'),
+       LOWER(TRIM(customer_city)),
+       UPPER(TRIM(customer_state))
+FROM raw.customers;
+/************************/
+
+INSERT 0 99441
+/******** QUERY *********/
+INSERT INTO clean.sellers
+SELECT seller_id,
+       LPAD(seller_zip_code_prefix, 5, '0'),
+       LOWER(TRIM(seller_city)),
+       UPPER(TRIM(seller_state))
+FROM raw.sellers;
+/************************/
+
+INSERT 0 3095
+/******** QUERY *********/
+INSERT INTO clean.products
+SELECT p.product_id,
+       p.product_category_name,
+       COALESCE(t.product_category_name_english, 'unknown'),
+       p.product_name_lenght,
+       p.product_description_lenght,
+       p.product_photos_qty,
+       p.product_weight_g,
+       p.product_length_cm,
+       p.product_height_cm,
+       p.product_width_cm
+FROM raw.products p
+LEFT JOIN clean.category_translation t USING (product_category_name);
+/************************/
+
+INSERT 0 32951
+/******** QUERY *********/
+INSERT INTO clean.geolocation
+SELECT LPAD(geolocation_zip_code_prefix, 5, '0'),
+       AVG(geolocation_lat),
+       AVG(geolocation_lng),
+       MODE() WITHIN GROUP (ORDER BY LOWER(TRIM(geolocation_city))),
+       MODE() WITHIN GROUP (ORDER BY UPPER(TRIM(geolocation_state)))
+FROM raw.geolocation
+GROUP BY LPAD(geolocation_zip_code_prefix, 5, '0');
+/************************/
+
+INSERT 0 19015
+/******** QUERY *********/
+INSERT INTO clean.orders
+SELECT order_id, customer_id, order_status, order_purchase_timestamp,
+       order_approved_at, order_delivered_carrier_date,
+       order_delivered_customer_date, order_estimated_delivery_date
+FROM raw.orders;
+/************************/
+
+INSERT 0 99441
+/******** QUERY *********/
+INSERT INTO clean.order_items
+SELECT order_id, order_item_id, product_id, seller_id,
+       shipping_limit_date, price, freight_value
+FROM raw.order_items;
+/************************/
+
+INSERT 0 112650
+/******** QUERY *********/
+INSERT INTO clean.order_payments
+SELECT order_id, payment_sequential, payment_type,
+       payment_installments, payment_value
+FROM raw.order_payments;
+/************************/
+
+INSERT 0 103886
+/******** QUERY *********/
+INSERT INTO clean.order_reviews
+SELECT order_id, review_id, review_score, review_comment_title,
+       review_comment_message, review_creation_date, review_answer_timestamp
+FROM (
+    SELECT r.*,
+           ROW_NUMBER() OVER (
+               PARTITION BY order_id
+               ORDER BY review_answer_timestamp DESC NULLS LAST,
+                        review_creation_date   DESC NULLS LAST,
+                        review_id
+           ) AS rn
+    FROM raw.order_reviews r
+) ranked
+WHERE rn = 1;
+/************************/
+
+INSERT 0 98673
+/******** QUERY *********/
+COMMIT;
+/************************/
+
+COMMIT
+/******** QUERY *********/
+CREATE INDEX idx_customers_unique_id ON clean.customers (customer_unique_id);
+/************************/
+
+CREATE INDEX
+/******** QUERY *********/
+CREATE INDEX idx_orders_customer     ON clean.orders (customer_id);
+/************************/
+
+CREATE INDEX
+/******** QUERY *********/
+CREATE INDEX idx_orders_purchase_ts  ON clean.orders (order_purchase_timestamp);
+/************************/
+
+CREATE INDEX
+/******** QUERY *********/
+CREATE INDEX idx_items_product       ON clean.order_items (product_id);
+/************************/
+
+CREATE INDEX
+/******** QUERY *********/
+CREATE INDEX idx_items_seller        ON clean.order_items (seller_id);
+/************************/
+
+CREATE INDEX
+/******** QUERY *********/
+ANALYZE;
+/************************/
+
+ANALYZE
+/******** QUERY *********/
+SELECT 'customers' AS tbl,
+       (SELECT COUNT(*) FROM raw.customers)   AS raw_rows,
+       (SELECT COUNT(*) FROM clean.customers) AS clean_rows,
+       'no change expected' AS expected
+UNION ALL SELECT 'sellers',
+       (SELECT COUNT(*) FROM raw.sellers), (SELECT COUNT(*) FROM clean.sellers), 'no change expected'
+UNION ALL SELECT 'products',
+       (SELECT COUNT(*) FROM raw.products), (SELECT COUNT(*) FROM clean.products), 'no change expected'
+UNION ALL SELECT 'orders',
+       (SELECT COUNT(*) FROM raw.orders), (SELECT COUNT(*) FROM clean.orders), 'no change expected'
+UNION ALL SELECT 'order_items',
+       (SELECT COUNT(*) FROM raw.order_items), (SELECT COUNT(*) FROM clean.order_items), 'no change expected'
+UNION ALL SELECT 'order_payments',
+       (SELECT COUNT(*) FROM raw.order_payments), (SELECT COUNT(*) FROM clean.order_payments), 'no change expected'
+UNION ALL SELECT 'order_reviews',
+       (SELECT COUNT(*) FROM raw.order_reviews), (SELECT COUNT(*) FROM clean.order_reviews),
+       'fewer: one review kept per order'
+UNION ALL SELECT 'geolocation',
+       (SELECT COUNT(*) FROM raw.geolocation), (SELECT COUNT(*) FROM clean.geolocation),
+       'collapsed to one row per zip prefix'
+UNION ALL SELECT 'category_translation',
+       (SELECT COUNT(*) FROM raw.category_translation), (SELECT COUNT(*) FROM clean.category_translation),
+       'plus 2 manual rows';
+/************************/
+
+         tbl          | raw_rows | clean_rows |              expected               
+----------------------+----------+------------+-------------------------------------
+ customers            |    99441 |      99441 | no change expected
+ sellers              |     3095 |       3095 | no change expected
+ products             |    32951 |      32951 | no change expected
+ orders               |    99441 |      99441 | no change expected
+ order_items          |   112650 |     112650 | no change expected
+ order_payments       |   103886 |     103886 | no change expected
+ order_reviews        |    99224 |      98673 | fewer: one review kept per order
+ geolocation          |  1000163 |      19015 | collapsed to one row per zip prefix
+ category_translation |       71 |         73 | plus 2 manual rows
+(9 rows)
+
+/******** QUERY *********/
+SELECT (SELECT SUM(price) FROM raw.order_items)   AS raw_item_revenue,
+       (SELECT SUM(price) FROM clean.order_items) AS clean_item_revenue;
+/************************/
+
+ raw_item_revenue | clean_item_revenue 
+------------------+--------------------
+      13591643.70 |        13591643.70
+(1 row)
+
+/******** QUERY *********/
+SELECT product_category_name_english, COUNT(*) AS products
+FROM clean.products
+WHERE product_category_name_english = 'unknown'
+GROUP BY 1;
+/************************/
+
+ product_category_name_english | products 
+-------------------------------+----------
+ unknown                       |      610
+(1 row)
+
+/******** QUERY *********/
+WITH item_totals AS (
+    SELECT order_id, SUM(price + freight_value) AS items_plus_freight
+    FROM clean.order_items GROUP BY order_id
+),
+pay_totals AS (
+    SELECT order_id, SUM(payment_value) AS paid
+    FROM clean.order_payments GROUP BY order_id
+)
+SELECT COUNT(*) AS orders_compared,
+       COUNT(*) FILTER (WHERE ABS(i.items_plus_freight - p.paid) < 0.01)  AS matching,
+       COUNT(*) FILTER (WHERE ABS(i.items_plus_freight - p.paid) >= 0.01) AS mismatching,
+       ROUND(100.0 * COUNT(*) FILTER (WHERE ABS(i.items_plus_freight - p.paid) >= 0.01)
+             / COUNT(*), 2) AS pct_mismatching
+FROM item_totals i JOIN pay_totals p USING (order_id);
+/************************/
+
+ orders_compared | matching | mismatching | pct_mismatching 
+-----------------+----------+-------------+-----------------
+           98665 |    98089 |         576 |            0.58
+(1 row)
+
+/******** QUERY *********/
+WITH item_totals AS (
+    SELECT order_id, SUM(price + freight_value) AS items_plus_freight
+    FROM clean.order_items GROUP BY order_id
+),
+pay_totals AS (
+    SELECT order_id, SUM(payment_value) AS paid, MAX(payment_installments) AS max_installments
+    FROM clean.order_payments GROUP BY order_id
+)
+SELECT order_id, items_plus_freight, paid,
+       ROUND(paid - items_plus_freight, 2) AS difference, max_installments
+FROM item_totals i JOIN pay_totals p USING (order_id)
+WHERE ABS(i.items_plus_freight - p.paid) >= 0.01
+ORDER BY ABS(paid - items_plus_freight) DESC
+LIMIT 10;
+/************************/
+
+             order_id             | items_plus_freight |  paid   | difference | max_installments 
+----------------------------------+--------------------+---------+------------+------------------
+ ce6d150fb29ada17d2082f4847107665 |            1403.66 | 1586.47 |     182.81 |               10
+ 6e5fe7366a2e1bfbf3257dba0af1267f |             287.91 |  406.92 |     119.01 |               10
+ 70b742795bc441e94a44a084b6d9ce7a |             466.93 |  578.82 |     111.89 |               20
+ 996c7e73600ad3723e8627ab7bef81e4 |             587.90 |  664.43 |      76.53 |               10
+ 70b7e94ea46d3e8b5bc12a50186edaf0 |             213.15 |  274.84 |      61.69 |               24
+ bc2c82b0ef78d2252b6176d1972db7c9 |             242.01 |  303.02 |      61.01 |               21
+ af9ffff2ce6b3defd34fd4c78857a379 |             413.17 |  466.97 |      53.80 |               10
+ 262118ce178bb3e4590a3adcf6d62e6b |             177.74 |  126.12 |     -51.62 |                5
+ bfdb5bbb06458d600a33d61f5f287472 |             348.93 |  394.36 |      45.43 |               10
+ 8d9c0dc8d5a2ce804f6b925d8f8e6c1d |             254.45 |  293.89 |      39.44 |               12
+(10 rows)
+
