@@ -55,7 +55,7 @@ Findings:
 - Voucher use does not change the rate in any band, so vouchers do not explain the mismatches. A voucher is itself recorded as a payment and counted in `paid`.
 - `134` mismatches are on single-payment orders, so installments cannot be the only cause.
 - The pattern is consistent with installment-related charges on some credit card purchases, but this is an association and the cause was not confirmed. The cause of the remaining mismatches, including underpayments such as `-51.62`, is unknown.
-- The load applies no transformation to `price`, `freight_value` or `payment_value`, and total item revenue is unchanged (check 4B).
+- The same reconciliation run on the `raw` tables gives the same result (`98,665` orders compared, `576` mismatching), so the mismatches exist in the source data and were not introduced by the cleaning step. Total item revenue is also unchanged (check 4B).
 
 ## Things deliberately NOT changed
 
